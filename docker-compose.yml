@@ -1,0 +1,39 @@
+# docker compose up --build                     API + Postgres, dashboard on :8000
+# docker compose run --rm traffic               75,000 simulated requests to featured-item-v1
+# docker compose run --rm traffic --experiment featured-item-faulty --requests 5000
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: abtest
+      POSTGRES_PASSWORD: abtest
+      POSTGRES_DB: abtest
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U abtest"]
+      interval: 3s
+      retries: 10
+
+  api:
+    build: .
+    environment:
+      DATABASE_URL: postgresql+psycopg://abtest:abtest@db:5432/abtest
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  traffic:
+    build: .
+    profiles: ["traffic"]   # only runs when asked for
+    entrypoint: ["python", "scripts/simulate_traffic.py", "--api", "http://api:8000"]
+    command: ["--requests", "75000"]
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  pgdata:

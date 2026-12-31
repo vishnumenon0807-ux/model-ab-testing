@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Model A/B tests</title>
+<script src="/static/chart.umd.js"></script>
+<style>
+  :root {
+    --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+    --grid: #e7e7e7; --axis: #c2c2c2; --series: #257de0;
+    --good: #0aac23; --good-text: #006c10; --critical: #dc3c3d; --neutral: #666666;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+      --grid: #303030; --axis: #474747; --series: #338ced;
+      --good: #0aac23; --good-text: #53c556; --critical: #dc3c3d; --neutral: #9c9c9c;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1040px; margin: 0 auto; padding: 24px 20px 48px; }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  h1 { font-size: 20px; margin: 0; flex: 1; }
+  h2 { font-size: 13px; font-weight: 600; color: var(--ink-2); margin: 0 0 10px; }
+  select { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--axis);
+           background: var(--surface); color: var(--ink); }
+  .muted { color: var(--ink-2); }
+  .card { background: var(--surface); border-radius: 10px; padding: 16px 18px; margin-bottom: 14px;
+          border: 1px solid var(--grid); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 760px) { .grid2 { grid-template-columns: 1fr; } }
+  .decision { display: flex; gap: 12px; align-items: flex-start; border-left: 4px solid var(--neutral); }
+  .decision .icon { font-size: 20px; line-height: 1; width: 24px; text-align: center; }
+  .decision .status { font-weight: 700; text-transform: uppercase; letter-spacing: .04em; font-size: 12px; }
+  .decision.ship { border-left-color: var(--good); } .decision.ship .status { color: var(--good-text); }
+  .decision.stop, .decision.invalid { border-left-color: var(--critical); }
+  .decision.stop .status, .decision.invalid .status { color: var(--critical); }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--grid); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--ink-2); font-weight: 500; font-size: 12px; }
+  .big { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .bar { height: 8px; background: var(--grid); border-radius: 4px; overflow: hidden; margin: 8px 0 4px; }
+  .bar > div { height: 100%; background: var(--series); border-radius: 4px; }
+  .flag-bad { color: var(--critical); font-weight: 600; }
+  .flag-ok { color: var(--good-text); }
+  .chart-wrap { position: relative; height: 260px; }
+  details summary { cursor: pointer; color: var(--ink-2); margin-top: 8px; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
+  dt { color: var(--ink-2); } dd { margin: 0; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Model A/B tests</h1>
+    <select id="exp" aria-label="Experiment"></select>
+    <span class="muted" id="updated"></span>
+  </header>
+
+  <div class="card decision" id="decision">
+    <div class="icon" id="d-icon">…</div>
+    <div><div class="status" id="d-status">loading</div><div id="d-reason"></div></div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2>Relative CTR lift, treatment vs control</h2>
+      <div class="big" id="lift">–</div>
+      <div class="muted" id="lift-ci"></div>
+      <dl style="margin-top:12px">
+        <dt>Early stop (mSPRT)</dt><dd id="seq"></dd>
+        <dt>Final test</dt><dd id="final"></dd>
+        <dt>Sample ratio check</dt><dd id="srm"></dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h2>Progress to planned sample</h2>
+      <div class="big" id="progress">–</div>
+      <div class="bar"><div id="progress-bar" style="width:0"></div></div>
+      <div class="muted" id="progress-detail"></div>
+      <dl style="margin-top:12px">
+        <dt>Variance inflation</dt><dd id="vif"></dd>
+      </dl>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Arms</h2>
+    <table id="arms"><thead><tr>
+      <th>Arm</th><th>Model</th><th>Users</th><th>Impressions</th><th>Clicks</th>
+      <th>CTR</th><th>95% CI</th><th>p95 latency</th><th>Error rate</th>
+    </tr></thead><tbody></tbody></table>
+  </div>
+
+  <div class="card">
+    <h2>Guardrails</h2>
+    <table id="guards"><thead><tr>
+      <th>Metric</th><th>Control</th><th>Treatment</th><th>Limit</th><th>Status</th>
+    </tr></thead><tbody></tbody></table>
+    <div class="muted" id="guard-note" style="margin-top:6px"></div>
+  </div>
+
+  <div class="card">
+    <h2>Lift over time with 95% confidence interval</h2>
+    <div class="chart-wrap"><canvas id="chart" aria-label="Relative lift over exposures"></canvas></div>
+    <details>
+      <summary>Show as table</summary>
+      <table id="timeline"><thead><tr>
+        <th>Exposures</th><th>Lift</th><th>95% CI</th><th>Always-valid p</th>
+      </tr></thead><tbody></tbody></table>
+    </details>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const pct = (x, d = 2) => x == null ? "–" : (x * 100).toFixed(d) + "%";
+const signedPct = (x, d = 1) => x == null ? "–" : (x >= 0 ? "+" : "") + (x * 100).toFixed(d) + "%";
+const num = (x) => x == null ? "–" : x.toLocaleString();
+const pval = (p) => p == null ? "–" : p < 0.0001 ? "< 0.0001" : p.toFixed(4);
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const ICONS = { ship: "✓", stop: "✕", invalid: "!", running: "…", collecting: "…", no_difference: "=" };
+const LABELS = { ship: "Ship treatment", stop: "Stop treatment", invalid: "Invalid experiment",
+                 running: "Running", collecting: "Collecting data", no_difference: "No difference" };
+let chart;
+
+async function loadExperiments() {
+  const list = await (await fetch("/experiments")).json();
+  const sel = $("exp");
+  const wanted = new URLSearchParams(location.search).get("experiment_id");
+  for (const e of list) {
+    const o = document.createElement("option");
+    o.value = e.id;
+    o.textContent = `${e.id} (${e.arms.map(a => a.model).join(" vs ")})`;
+    sel.appendChild(o);
+  }
+  if (wanted) sel.value = wanted;
+  sel.onchange = () => {
+    history.replaceState(null, "", "?experiment_id=" + sel.value);
+    refresh();
+  };
+}
+
+function render(r) {
+  const d = r.decision;
+  $("decision").className = "card decision " + d.status;
+  $("d-icon").textContent = ICONS[d.status] || "…";
+  $("d-status").textContent = LABELS[d.status] || d.status;
+  $("d-reason").textContent = d.reason;
+
+  const e = r.effect;
+  $("lift").textContent = e ? signedPct(e.lift) : "–";
+  $("lift-ci").textContent = e ? `All data so far. 95% CI ${signedPct(e.lift_ci[0])} to `
+                                 + `${signedPct(e.lift_ci[1])}. Decisions use the two tests below.` : "";
+  const s = r.sequential;
+  $("seq").textContent = s ? `always-valid p = ${pval(s.always_valid_p)} (stops below ${s.alpha})` : "–";
+  const f = r.final_test;
+  $("final").textContent = f ? `p = ${pval(f.p_value)} at ${num(f.at_exposures)} exposures (alpha ${f.alpha.toFixed(2)})`
+                             : "runs once the planned sample is reached";
+  $("srm").innerHTML = r.srm ? (r.srm.ok ? `<span class="flag-ok">✓ OK</span>`
+                                         : `<span class="flag-bad">✕ Mismatch</span>`) + ` (p = ${pval(r.srm.p_value)})` : "–";
+
+  const ss = r.sample_size;
+  const prog = ss.progress ?? 0;
+  $("progress").textContent = pct(Math.min(prog, 1), 0);
+  $("progress-bar").style.width = Math.min(prog, 1) * 100 + "%";
+  $("progress-detail").textContent = `${num(ss.required_impressions_per_arm)} impressions per arm planned`;
+  $("vif").textContent = `assumed ${ss.assumed_variance_inflation}, observed `
+    + (ss.observed_variance_inflation == null ? "–" : ss.observed_variance_inflation.toFixed(2));
+
+  const tbody = $("arms").querySelector("tbody");
+  tbody.innerHTML = "";
+  for (const [name, a] of Object.entries(r.arms || {})) {
+    tbody.insertAdjacentHTML("beforeend", `<tr><td>${name}</td><td>${a.model}</td><td>${num(a.users)}</td>
+      <td>${num(a.impressions)}</td><td>${num(a.clicks)}</td><td>${pct(a.ctr)}</td>
+      <td>${a.ctr_ci ? pct(a.ctr_ci[0]) + " to " + pct(a.ctr_ci[1]) : "–"}</td>
+      <td>${a.latency_p95_ms == null ? "–" : a.latency_p95_ms.toFixed(1) + " ms"}</td>
+      <td>${pct(a.error_rate)}</td></tr>`);
+  }
+
+  const gb = $("guards").querySelector("tbody");
+  gb.innerHTML = "";
+  const g = r.guardrails;
+  for (const c of (g ? g.checks : [])) {
+    const fmt = c.name === "error_rate" ? (x) => pct(x) : (x) => x == null ? "–" : x.toFixed(1) + " ms";
+    const status = !g.evaluated ? `<span class="muted">waiting for data</span>`
+      : c.breached ? `<span class="flag-bad">✕ Breached</span>` : `<span class="flag-ok">✓ OK</span>`;
+    gb.insertAdjacentHTML("beforeend", `<tr><td>${c.name}</td><td>${fmt(c.control)}</td>
+      <td>${fmt(c.treatment)}</td><td>${c.limit}</td><td>${status}</td></tr>`);
+  }
+  $("guard-note").textContent = g && !g.evaluated ? "Guardrails are checked once each arm has 1,000 exposures." : "";
+
+  drawTimeline(r.timeline || []);
+}
+
+function drawTimeline(t) {
+  const tb = $("timeline").querySelector("tbody");
+  tb.innerHTML = t.map(p => `<tr><td>${num(p.exposures)}</td><td>${signedPct(p.lift)}</td>
+    <td>${signedPct(p.lift_ci[0])} to ${signedPct(p.lift_ci[1])}</td><td>${pval(p.always_valid_p)}</td></tr>`).join("");
+
+  const labels = t.map(p => p.exposures);
+  const series = css("--series");
+  const data = {
+    labels,
+    datasets: [
+      { label: "CI upper", data: t.map(p => p.lift_ci[1] * 100), borderWidth: 0, pointRadius: 0, pointHoverRadius: 0,
+        backgroundColor: series + "26", fill: "+1" },
+      { label: "CI lower", data: t.map(p => p.lift_ci[0] * 100), borderWidth: 0, pointRadius: 0,
+        pointHoverRadius: 0, fill: false },
+      { label: "Lift", data: t.map(p => p.lift * 100), borderColor: series, borderWidth: 2,
+        pointRadius: 0, pointHoverRadius: 5, pointHitRadius: 12, tension: 0, fill: false },
+    ],
+  };
+  if (chart) { chart.$t = t; chart.data = data; chart.update("none"); return; }
+  chart = new Chart($("chart"), {
+    type: "line", data,
+    options: {
+      animation: false, maintainAspectRatio: false,
+      interaction: { mode: "index", intersect: false },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          filter: (item) => item.dataset.label === "Lift",
+          callbacks: {
+            title: (items) => num(Number(items[0].label)) + " exposures",
+            label: (item) => {
+              const p = chart.$t[item.dataIndex];
+              return `lift ${signedPct(p.lift)}  (CI ${signedPct(p.lift_ci[0])} to ${signedPct(p.lift_ci[1])})`;
+            },
+          },
+        },
+      },
+      scales: {
+        x: { title: { display: true, text: "Exposures", color: css("--ink-2") },
+             ticks: { color: css("--ink-2"), maxTicksLimit: 8, callback: function (v) { return num(Number(this.getLabelForValue(v))); } },
+             grid: { display: false }, border: { color: css("--axis") } },
+        y: { title: { display: true, text: "Lift (%)", color: css("--ink-2") },
+             ticks: { color: css("--ink-2") },
+             grid: { color: (c) => c.tick.value === 0 ? css("--axis") : css("--grid"),
+                     lineWidth: (c) => c.tick.value === 0 ? 1.5 : 1 },
+             border: { display: false } },
+      },
+    },
+  });
+  chart.$t = t;
+}
+
+async function refresh() {
+  const id = $("exp").value;
+  if (!id) return;
+  try {
+    const r = await (await fetch(`/experiments/${encodeURIComponent(id)}/results`)).json();
+    render(r);
+    $("updated").textContent = "updated " + new Date().toLocaleTimeString();
+  } catch (err) {
+    $("updated").textContent = "can't reach the API";
+  }
+}
+
+loadExperiments().then(refresh);
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

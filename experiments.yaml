@@ -1,0 +1,52 @@
+# Each experiment has exactly two arms. The first arm is the control.
+experiments:
+  - id: featured-item-v1
+    salt: featured-item-v1-2026-12
+    baseline_ctr: 0.057          # control CTR seen before the test
+    min_detectable_lift: 0.10    # smallest relative lift worth detecting
+    alpha: 0.05                  # total false positive budget
+    early_stop_alpha: 0.01       # part of it spent on early stopping (mSPRT)
+    power: 0.80
+    variance_inflation: 1.2      # repeat users; measured by scripts/validate_stats.py
+    arms:
+      - name: control
+        model: popularity-v1
+        weight: 50
+      - name: treatment
+        model: affinity-v1
+        weight: 50
+    guardrails:
+      max_latency_p95_increase: 0.25
+      max_error_rate_increase: 0.01
+
+  # Same models, but the treatment is slow and sometimes fails.
+  # Run traffic against this one to watch the guardrails stop it.
+  - id: featured-item-faulty
+    salt: featured-item-faulty-2026-12
+    baseline_ctr: 0.057
+    min_detectable_lift: 0.10
+    variance_inflation: 1.2
+    arms:
+      - name: control
+        model: popularity-v1
+        weight: 50
+      - name: treatment
+        model: affinity-v1
+        weight: 50
+        extra_latency_ms: 15
+        error_rate: 0.03
+
+  # A/A test: both arms run the same model. Any "significant" result here
+  # is a false positive, so this checks the whole pipeline end to end.
+  - id: aa-check
+    salt: aa-check-2026-12
+    baseline_ctr: 0.057
+    min_detectable_lift: 0.10
+    variance_inflation: 1.2
+    arms:
+      - name: control
+        model: popularity-v1
+        weight: 50
+      - name: treatment
+        model: popularity-v1
+        weight: 50
